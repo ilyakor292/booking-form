@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Запись</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root {
+    --bg: var(--tg-theme-bg-color, #fff);
+    --text: var(--tg-theme-text-color, #111);
+    --hint: var(--tg-theme-hint-color, #6d6d72);
+    --accent: var(--tg-theme-button-color, #2481cc);
+    --accent-text: var(--tg-theme-button-text-color, #fff);
+    --card: var(--tg-theme-secondary-bg-color, #f2f2f7);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16px 16px 96px; background: var(--bg); color: var(--text);
+         font: 16px/1.4 -apple-system, system-ui, sans-serif; }
+  h1 { font-size: 20px; margin: 0 0 16px; }
+  label { display: block; font-size: 13px; color: var(--hint); margin: 18px 0 8px; text-transform: uppercase; letter-spacing: .03em; }
+  .chips { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; flex-wrap: wrap; }
+  .chips.scroll { flex-wrap: nowrap; }
+  .chip { flex: none; border: 0; border-radius: 12px; padding: 10px 14px; background: var(--card); color: var(--text);
+          font: inherit; cursor: pointer; }
+  .chip small { display: block; color: var(--hint); font-size: 12px; }
+  .chip[aria-pressed="true"] { background: var(--accent); color: var(--accent-text); }
+  .chip[aria-pressed="true"] small { color: inherit; opacity: .8; }
+  input { width: 100%; border: 0; border-radius: 12px; padding: 12px 14px; background: var(--card); color: var(--text); font: inherit; }
+  .empty { color: var(--hint); }
+  #send { position: fixed; left: 16px; right: 16px; bottom: 16px; padding: 15px; border: 0; border-radius: 14px;
+          background: var(--accent); color: var(--accent-text); font: 600 16px/1 inherit; font-family: inherit; }
+  #send:disabled { opacity: .4; }
+</style>
+</head>
+<body>
+<h1 id="title"></h1>
+<label>Услуга</label><div class="chips" id="services"></div>
+<label>День</label><div class="chips scroll" id="days"></div>
+<label>Время</label><div class="chips" id="times"></div>
+<label for="name">Имя</label><input id="name" autocomplete="name" placeholder="Как к вам обращаться">
+<label for="phone">Телефон</label><input id="phone" type="tel" autocomplete="tel" placeholder="+7 999 123-45-67">
+<button id="send" disabled>Записаться</button>
+<script>
+// Данные приходят от бота в ?d= (base64 JSON): n — название, s — [[услуга, минуты]], a — открытие (мин), p — шаг,
+// f — {день: [hex-маска на каждую услугу]}, бит k = время a + k*p; o — режим владельца
+const tg = window.Telegram?.WebApp; tg?.ready(); tg?.expand();
+const raw = new URLSearchParams(location.search).get("d") || "";
+const D = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(raw.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0))));
+const WD = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
+const today = new Date().toISOString().slice(0, 10);
+const hhmm = m => String(m / 60 | 0).padStart(2, "0") + ":" + String(m % 60).padStart(2, "0");
+for (const d in D.f) D.f[d] = D.f[d].map(h => { const m = BigInt("0x" + h), out = [];
+  for (let k = 0n; (m >> k) > 0n; k++) if ((m >> k) & 1n) out.push(D.a + Number(k) * D.p); return out; });
+const st = { s: null, d: null, t: null };
+const $ = id => document.getElementById(id);
+
+$("title").textContent = D.o ? "Новая запись (вручную)" : D.n;
+if (D.o) { $("name").placeholder = "Имя клиента"; $("send").textContent = "Добавить запись"; }
+
+function chips(box, items, key, onPick) {
+  box.innerHTML = "";
+  if (!items.length) { box.innerHTML = '<span class="empty">Нет свободного времени</span>'; return; }
+  for (const [value, text, sub] of items) {
+    const b = document.createElement("button");
+    b.className = "chip"; b.type = "button"; b.setAttribute("aria-pressed", st[key] === value);
+    b.innerHTML = text + (sub ? `<small>${sub}</small>` : "");
+    b.onclick = () => { st[key] = value; tg?.HapticFeedback?.selectionChanged(); onPick(); };
+    box.appendChild(b);
+  }
+}
+const days = () => st.s === null ? [] : Object.keys(D.f).filter(d => d >= today && D.f[d][st.s].length);
+function render() {
+  chips($("services"), D.s.map(([n, m], i) => [i, n, m + " мин"]), "s", () => { st.d = st.t = null; render(); });
+  if (st.s !== null && !days().includes(st.d)) st.d = days()[0] ?? null;
+  chips($("days"), days().map(d => { const x = new Date(d + "T12:00"); return [d, WD[x.getDay()], x.toLocaleDateString("ru", { day: "numeric", month: "short" })]; }),
+        "d", () => { st.t = null; render(); });
+  if (st.s === null) $("days").innerHTML = '<span class="empty">Сначала выберите услугу</span>';
+  const times = st.d ? D.f[st.d][st.s] : [];
+  chips($("times"), times.map(m => [hhmm(m), hhmm(m)]), "t", render);
+  if (!st.d) $("times").innerHTML = '<span class="empty">Сначала выберите день</span>';
+  check();
+}
+function check() {
+  const ok = st.s !== null && st.d && st.t && $("name").value.trim() && $("phone").value.replace(/\D/g, "").length >= 10;
+  $("send").disabled = !ok;
+}
+$("name").oninput = $("phone").oninput = check;
+$("send").onclick = () => {
+  const data = JSON.stringify({ s: st.s, d: st.d, t: st.t, n: $("name").value.trim(), p: $("phone").value.trim(), o: D.o ? 1 : 0 });
+  if (tg?.sendData) tg.sendData(data); else alert(data); // alert — для проверки в обычном браузере
+};
+render();
+</script>
+</body>
+</html>
